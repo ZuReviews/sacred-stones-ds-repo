@@ -20,6 +20,20 @@ public final class Native {
     public static native int audio(short[] out);
     /** One byte of the GBA address space (02 EWRAM, 03 IWRAM, 04 IO, 05 palette, 06 VRAM, 07 OAM, 08 ROM). */
     public static native int peek(int addr);
+    /** Held cheats, one bit each: 1 god mode, 2 infinite durability, 4 unlimited actions, 8 enemies at 1 HP, 16 infinite gold. */
+    public static native void setCheats(int mask);
+    /** ROM address of the portrait table (first entry), found by its shape; 0 if not found. */
+    public static native int portraits();
+    /** ROM address of the portrait layout table (standard), found by shape; 0 if not found. */
+    public static native int faceTsa();
+    /** Comma-separated hex ROM addresses of everything shaped like a 10x9 portrait layout table. */
+    public static native String faceTsaList();
+    /** Comma-separated hex addresses of the game's letter tables (menu font first), and one table's glyphs as hex. */
+    public static native String fontTables();
+    public static native String fontDump(int table);
+    public static native String fontProbe();
+    /** Writes hex bytes into EWRAM/IWRAM. */
+    public static native void poke(int addr, String hex);
     /** "202bcf0:32,3004e60:4" -> hex string of the bytes, in order. */
     public static native String mem(String spec);
     public static native void read(int addr, byte[] out, int off, int n);

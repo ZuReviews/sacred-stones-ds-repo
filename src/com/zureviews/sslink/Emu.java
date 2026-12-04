@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 final class Emu extends Thread {
     interface Host { void osd(String s); }
-    static final int FAST = 4;                       // frames per refresh while fast-forwarding
+    volatile int ffx = 4;                             // frames per refresh while fast-forwarding (2-5, set from the gear menu)
 
     private static boolean inited;
     private final GameView view;
@@ -57,8 +57,20 @@ final class Emu extends Thread {
     void saveState(final int slot) {
         post(new Runnable() { public void run() {
             new java.io.File(stateDir).mkdirs();
-            host.osd(Native.stateSave(stateDir + "/slot" + slot + ".state") == 0 ? "STATE " + slot + " SAVED" : "SAVE FAILED");
+            boolean ok = Native.stateSave(stateDir + "/slot" + slot + ".state") == 0;
+            if (ok) saveThumb(stateDir + "/slot" + slot + ".jpg");
+            host.osd(ok ? "STATE " + slot + " SAVED" : "SAVE FAILED");
         } });
+    }
+    /** A small picture of the screen as it was when the state was saved, for the states screen. */
+    private void saveThumb(String path) {
+        try {
+            Bitmap f; synchronized (view.lock) { f = view.frame; }
+            if (f == null) return;
+            Bitmap t = Bitmap.createScaledBitmap(f, 120, 80, true);
+            java.io.FileOutputStream o = new java.io.FileOutputStream(path);
+            t.compress(Bitmap.CompressFormat.JPEG, 82, o); o.close(); t.recycle();
+        } catch (Throwable ignored) { }
     }
     void loadState(final int slot) {
         post(new Runnable() { public void run() {
@@ -133,13 +145,14 @@ final class Emu extends Thread {
             }
             if (runs == 0) continue;
             boolean ff = fast;
+            final int FAST = ffx;
             if (ff) runs *= FAST;
             int pic = 0;
             boolean mus = ff && ffMusic && audioOn && audio != null;
             if (!mus && tempoCut) { Native.musicTempo(256); tempoCut = false; stretch.reset(); }
             int ab = 0;
             for (int i = 0; i < runs; i++) {
-                if (mus) { Native.musicTempo(256 / FAST); tempoCut = true; }   // the song advances 1/FAST per frame, so FAST frames = normal pace
+                if (mus) { Native.musicTempo((256 + FAST / 2) / FAST); tempoCut = true; }   // the song advances 1/FAST per frame, so FAST frames = normal pace
                 int rr = Native.runFrame(keyBits | axisBits, px);
                 if (rr != 0) pic = rr;
                 frames++;

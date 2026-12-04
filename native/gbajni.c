@@ -36,6 +36,7 @@ EXPORT jint J(saveFlush)(JNIEnv *e, jclass c) { return gba_save_flush(); }
 EXPORT jint J(runFrame)(JNIEnv *e, jclass c, jint pad, jobject dst) {
   gba_set_pad((unsigned)pad);
   gba_run();
+  gba_cheat_frame();
   ra_frame();
   int w, h, fresh; const uint16_t *fb = gba_frame(&w, &h, &fresh);
   if (!fresh || !dst) return 0;
@@ -49,6 +50,29 @@ EXPORT jint J(audio)(JNIEnv *e, jclass c, jshortArray out) {
   int n = gba_audio(abuf, max);
   if (n > 0) (*e)->SetShortArrayRegion(e, out, 0, n, abuf);
   return n;
+}
+EXPORT jint J(portraits)(JNIEnv *e, jclass c) { return (jint)gba_find_portraits(); }
+EXPORT jint J(faceTsa)(JNIEnv *e, jclass c) { return (jint)gba_find_face_tsa(); }
+EXPORT jstring J(faceTsaList)(JNIEnv *e, jclass c) {
+  uint32_t a[160]; int n = gba_face_tsa_list(a, 160); static char b[160 * 10]; int o = 0;
+  for (int i = 0; i < n; i++) o += snprintf(b + o, sizeof b - o, "%s%x", i ? "," : "", (unsigned)a[i]);
+  b[o] = 0; return (*e)->NewStringUTF(e, b);
+}
+EXPORT jstring J(fontTables)(JNIEnv *e, jclass c) {
+  uint32_t a[8]; int n = gba_font_tables(a, 8); char b[96]; int o = 0;
+  for (int i = 0; i < n; i++) o += snprintf(b + o, sizeof b - o, "%s%x", i ? "," : "", (unsigned)a[i]);
+  b[o] = 0; return (*e)->NewStringUTF(e, b);
+}
+EXPORT jstring J(fontProbe)(JNIEnv *e, jclass c) { char b[300]; gba_font_probe(b, sizeof b); return (*e)->NewStringUTF(e, b); }
+EXPORT jstring J(fontDump)(JNIEnv *e, jclass c, jint t) {
+  static char b[256 * 132 + 8]; gba_font_dump((uint32_t)t, b, sizeof b - 1); return (*e)->NewStringUTF(e, b);
+}
+EXPORT void J(setCheats)(JNIEnv *e, jclass c, jint m) { gba_set_cheats((uint32_t)m); }
+/* Writes hex bytes at a GBA RAM address (EWRAM/IWRAM only). */
+EXPORT void J(poke)(JNIEnv *e, jclass c, jint a, jstring hex) {
+  const char *s = (*e)->GetStringUTFChars(e, hex, 0); uint32_t ad = (uint32_t)a;
+  for (int i = 0; s[i] && s[i + 1]; i += 2) { char t[3] = { s[i], s[i + 1], 0 }; gba_poke(ad++, (unsigned)strtoul(t, NULL, 16)); }
+  (*e)->ReleaseStringUTFChars(e, hex, s);
 }
 EXPORT jint J(peek)(JNIEnv *e, jclass c, jint a) { return gba_peek((uint32_t)a); }
 /* Reads memory ranges "addr:len,addr:len" (hex GBA address, decimal len) and returns them as one hex string. */

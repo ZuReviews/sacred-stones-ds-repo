@@ -48,7 +48,7 @@ import java.util.zip.CRC32;
  */
 public class LinkActivity extends Activity {
     static final int SLOTS = 8;
-    static final String VERSION = "0.28";
+    static final String VERSION = "0.42";
     static final int PICK_ROM = 1;
 
     WebView web;
@@ -64,7 +64,10 @@ public class LinkActivity extends Activity {
     File romFile;
     volatile int romState;                  // 0 none, 1 wrong file, 2 the right ROM
     volatile String romName = "";
-    boolean builtin, ffMusic, ambient, gbaColor;
+    boolean builtin, ffMusic, ambient, gbaColor, mapGfx = true;
+    int ffx = 4;
+    String lastCrumb = "";
+    volatile boolean cheated; int cheatMask;   // cheats are per-session: never saved, and the first one switches RetroAchievements off
     int filter;
     /** Built-in mode: the player has tapped CONTINUE (or START) on this launch; until then nothing runs. */
     volatile boolean go;
@@ -82,11 +85,17 @@ public class LinkActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("sslink", MODE_PRIVATE);
+        // A breadcrumb is written before each risky game-font step and cleared after it; if one is left over, the app died there last time.
+        lastCrumb = prefs.getString("crumb", "");
+        if (!lastCrumb.isEmpty()) prefs.edit().putString("crumb", "").putInt("fontPick", 3).putString("gfBlockVer", VERSION).commit();
+        if (!prefs.getBoolean("fr40", false)) prefs.edit().putBoolean("fr40", true).putInt("fontPick", 3).commit();
         labelAB = prefs.getBoolean("labelAB", true);
         filter = prefs.contains("filter") ? prefs.getInt("filter", 0) : (prefs.getBoolean("lcd3x", false) ? 1 : 0);
         gbaColor = prefs.getBoolean("gbaColor", false);
         ambient = prefs.getBoolean("ambient", true);
         ffMusic = prefs.getBoolean("ffMusic", false);
+        ffx = Math.max(2, Math.min(6, prefs.getInt("ffx", 4)));
+        mapGfx = prefs.getBoolean("mapGfx", true);
         builtin = prefs.getString("source", "builtin").equals("builtin");
         romFile = new File(getFilesDir(), "rom.gba");
         ra.setTarget("127.0.0.1", 55355);
@@ -271,7 +280,7 @@ public class LinkActivity extends Activity {
         saves.mkdirs(); states.mkdirs();
         emu = new Emu(game, new Emu.Host() { public void osd(String s) { game.showOsd(s); } },
             romFile.getAbsolutePath(), sys.getAbsolutePath(), saves.getAbsolutePath(), states.getAbsolutePath());
-        emu.ffMusic = ffMusic; emu.colorFix = gbaColor;
+        emu.ffMusic = ffMusic; emu.ffx = ffx; emu.colorFix = gbaColor;
         emu.start();
         unpause();
     }
@@ -352,7 +361,7 @@ public class LinkActivity extends Activity {
         if (builtin) {
             if (emu == null) return false;
             emu.fast = !emu.fast;
-            game.showOsd(emu.fast ? "FAST FORWARD" : "NORMAL SPEED");
+            game.showOsd(emu.fast ? "FAST FORWARD " + ffx + "X" : "NORMAL SPEED");
             return emu.fast;
         }
         if (!ra.linked()) return ffGuess;
@@ -467,12 +476,92 @@ public class LinkActivity extends Activity {
             for (int i = 1; i <= SLOTS; i++) { File f = stateFile(i); b.append(i > 1 ? "," : "").append(f.isFile() && f.length() > 0 ? f.lastModified() : 0); }
             return b.toString();
         }
+        /** The picture saved with a state slot as a data: URI, or "" when there is none. */
+        @JavascriptInterface public String thumb(int n) {
+            try {
+                File f = new File(new File(getFilesDir(), "states"), "slot" + n + ".jpg");
+                if (n < 1 || n > SLOTS || !f.isFile() || !stateFile(n).isFile()) return "";
+                java.io.FileInputStream in = new java.io.FileInputStream(f); byte[] b = new byte[(int) f.length()]; int o = 0, r;
+                while (o < b.length && (r = in.read(b, o, b.length - o)) > 0) o += r;
+                in.close(); return "data:image/jpeg;base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
+            } catch (Throwable t) { return ""; }
+        }
         @JavascriptInterface public void saveSlot(int n) { Emu e = emu; if (e != null && n >= 1 && n <= SLOTS) e.saveState(n); }
         @JavascriptInterface public void loadSlot(int n) { Emu e = emu; if (e != null && n >= 1 && n <= SLOTS && stateFile(n).isFile()) e.loadState(n); }
         @JavascriptInterface public int font() { return prefs.getInt("fontPick", 3); }
         @JavascriptInterface public void setFont(int v) { prefs.edit().putInt("fontPick", v).apply(); }
         @JavascriptInterface public boolean ambient() { return ambient; }
         @JavascriptInterface public void setAmbient(final boolean v) { ambient = v; prefs.edit().putBoolean("ambient", v).apply(); ui.post(new Runnable() { public void run() { if (game != null) game.setAmbient(v); } }); }
+        private void markCheated() { if (!cheated) { cheated = true; try { Native.raUnload(); } catch (Throwable ignored) { } } }
+        @JavascriptInterface public boolean cheated() { return cheated; }
+        @JavascriptInterface public int cheats() { return cheatMask; }
+        @JavascriptInterface public void setCheats(int m) { if (!builtin) return; if (m != 0) markCheated(); cheatMask = m; try { Native.setCheats(m); } catch (Throwable ignored) { } }
+        @JavascriptInterface public void poke(String addrHex, String hex) { if (!builtin) return; markCheated(); try { Native.poke((int) Long.parseLong(addrHex, 16), hex); } catch (Throwable ignored) { } }
+        @JavascriptInterface public boolean mapGfx() { return mapGfx; }
+        @JavascriptInterface public void setMapGfx(boolean v) { mapGfx = v; prefs.edit().putBoolean("mapGfx", v).apply(); }
+        private int portTab = 0;
+        @JavascriptInterface public String portraits() { try { if (portTab <= 0) portTab = Native.portraits(); } catch (Throwable t) { portTab = 0; } return Integer.toHexString(portTab); }
+        private String tsaList = "";
+        // The game's letter tables, found by reading the ROM file here in Java (a bad read is an exception, not a crash).
+        private String fontTabs = null, fontProbeTxt = "";
+        private final java.util.HashMap<Integer, String> fontDumps = new java.util.HashMap<Integer, String>();
+        private java.nio.MappedByteBuffer romMap() throws java.io.IOException {
+            java.io.RandomAccessFile f = new java.io.RandomAccessFile(romFile, "r");
+            try { java.nio.MappedByteBuffer m = f.getChannel().map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, f.length()); m.order(java.nio.ByteOrder.LITTLE_ENDIAN); return m; } finally { f.close(); }
+        }
+        private boolean glyphOk(java.nio.MappedByteBuffer m, long p) {
+            long rs = m.limit(); if ((p & 3) != 0 || p < 0x08000000L || p + 0x48 > 0x08000000L + rs) return false;
+            int o = (int) (p - 0x08000000L); return (m.get(o + 5) & 255) <= 16 && m.get(o + 4) == 0;
+        }
+        /** Runs of consecutive glyph pointers (minLen or more) that mostly step by one glyph (0x48 bytes): start addresses, lengths. */
+        private java.util.ArrayList<long[]> glyphRuns(java.nio.MappedByteBuffer m, int minLen) {
+            java.util.ArrayList<long[]> r = new java.util.ArrayList<long[]>(); int rs = m.limit();
+            for (int o = 0; o + 4 <= rs && r.size() < 16; ) {
+                if (!glyphOk(m, m.getInt(o) & 0xFFFFFFFFL)) { o += 4; continue; }
+                int e = o, cnt = 0, step = 0;
+                while (e + 4 <= rs) { long v = m.getInt(e) & 0xFFFFFFFFL; if (!glyphOk(m, v)) break; if (cnt > 0 && v - (m.getInt(e - 4) & 0xFFFFFFFFL) == 0x48) step++; cnt++; e += 4; }
+                if (cnt >= minLen && step * 10 >= (cnt - 1) * 7) r.add(new long[] { 0x08000000L + o, cnt });
+                o = e + 4;
+            }
+            return r;
+        }
+        @JavascriptInterface public String fontTables() {
+            try {
+                if ((fontTabs == null || fontTabs.isEmpty()) && romState == 2 && romFile.isFile()) {
+                    java.nio.MappedByteBuffer m = romMap(); StringBuilder b = new StringBuilder();
+                    for (long[] run : glyphRuns(m, 60)) {
+                        long first = m.getInt((int) (run[0] - 0x08000000L)) & 0xFFFFFFFFL; int idx = (m.get((int) (first - 0x08000000L) + 5) & 255) == 0 ? 31 : 32;
+                        if (run[0] - 0x08000000L < idx * 4L) continue;
+                        b.append(b.length() > 0 ? "," : "").append(Long.toHexString(run[0] - idx * 4L));
+                    }
+                    StringBuilder pr = new StringBuilder(); for (long[] run : glyphRuns(m, 20)) pr.append(" ").append(Long.toHexString(run[0])).append("(").append(run[1]).append(")");
+                    fontProbeTxt = glyphRuns(m, 20).size() + " runs of 20+:" + pr; fontTabs = b.toString();
+                }
+            } catch (Throwable t) { fontTabs = ""; fontProbeTxt = "scan failed: " + t; }
+            return fontTabs == null ? "" : fontTabs;
+        }
+        @JavascriptInterface public String fontDump(int table) {
+            try {
+                String d = fontDumps.get(table); if (d != null) return d;
+                java.nio.MappedByteBuffer m = romMap(); long t = table - 0x08000000L; StringBuilder b = new StringBuilder(); String H = "0123456789abcdef";
+                if (t < 0 || t + 1024 > m.limit()) return "";
+                for (int i = 0; i < 256; i++) {
+                    long p = m.getInt((int) t + i * 4) & 0xFFFFFFFFL; if (!glyphOk(m, p)) continue; int o = (int) (p - 0x08000000L);
+                    b.append(H.charAt(i >> 4)).append(H.charAt(i & 15)); int w = m.get(o + 5) & 255; b.append(H.charAt(w >> 4)).append(H.charAt(w & 15));
+                    for (int k = 0; k < 64; k++) { int v = m.get(o + 8 + k) & 255; b.append(H.charAt(v >> 4)).append(H.charAt(v & 15)); }
+                }
+                d = b.toString(); fontDumps.put(table, d); return d;
+            } catch (Throwable t) { return ""; }
+        }
+        @JavascriptInterface public String fontProbe() { return fontProbeTxt; }
+        @JavascriptInterface public void crumb(String c) { prefs.edit().putString("crumb", c == null ? "" : c).commit(); }
+        @JavascriptInterface public String lastCrumb() { return lastCrumb; }
+        @JavascriptInterface public boolean gfBlocked() { return VERSION.equals(prefs.getString("gfBlockVer", "")); }
+        @JavascriptInterface public String faceTsaList() { try { if (tsaList.isEmpty()) tsaList = Native.faceTsaList(); } catch (Throwable t) { tsaList = ""; } return tsaList; }
+        private int tsaTab = 0;
+        @JavascriptInterface public String faceTsa() { try { if (tsaTab <= 0) tsaTab = Native.faceTsa(); } catch (Throwable t) { tsaTab = 0; } return Integer.toHexString(tsaTab); }
+        @JavascriptInterface public int ffx() { return ffx; }
+        @JavascriptInterface public void setFfx(int v) { ffx = Math.max(2, Math.min(6, v)); prefs.edit().putInt("ffx", ffx).apply(); Emu e = emu; if (e != null) e.ffx = ffx; }
         @JavascriptInterface public boolean ffMusic() { return ffMusic; }
         @JavascriptInterface public void setFfMusic(boolean v) { ffMusic = v; prefs.edit().putBoolean("ffMusic", v).apply(); Emu e = emu; if (e != null) e.ffMusic = v; }
         @JavascriptInterface public String musicProbe() { try { Emu e = emu; return e != null && e.started ? Native.musicProbe() : "emulator not running"; } catch (Throwable t) { return "n/a"; } }

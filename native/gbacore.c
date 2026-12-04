@@ -269,6 +269,155 @@ void gba_poke(uint32_t a, unsigned v) {
   uint32_t m; uint8_t *p = region(a, &m);
   if (p && (a >> 24) >= 2 && (a >> 24) <= 3) p[a & m] = v;
 }
+
+/* ---- cheats: held effects, applied once per frame after the emulated frame (unit layouts as read by the page; EU addresses) ---- */
+static uint32_t cheat_mask;
+void gba_set_cheats(uint32_t m) { cheat_mask = m; }
+#define CH_PLAY 0x0202BCF0u
+#define CH_BLUE 0x0202BE4Cu
+#define CH_RED  0x0202CFBCu
+#define CH_GREEN 0x0202DDCCu
+#define CH_UNIT 0x48u
+#define CH_ITEM 0x08F05DACu
+static int ch_unit_ok(const uint8_t *u) {               /* character and class pointers into ROM, max HP set, alive */
+  uint32_t pc = u[0] | u[1] << 8 | u[2] << 16 | (uint32_t)u[3] << 24, pk = u[4] | u[5] << 8 | u[6] << 16 | (uint32_t)u[7] << 24;
+  return (pc >> 24) == 8 && (pk >> 24) == 8 && (int8_t)u[18] > 0 && (int8_t)u[19] > 0 && !(u[12] & 0xC);
+}
+void gba_cheat_frame(void) {
+  if (!cheat_mask || !loaded) return;
+  struct GBA *g = core->board; uint8_t *w = (uint8_t *)g->memory.wram; const uint8_t *rom = (const uint8_t *)g->memory.rom;
+  if (cheat_mask & 1) {                                  /* GOD MODE: player and ally units stay at full HP */
+    for (int f = 0; f < 2; f++) { uint32_t base = f ? CH_GREEN : CH_BLUE; int n = f ? 20 : 62;
+      for (int i = 0; i < n; i++) { uint8_t *u = w + ((base - 0x02000000u) + i * CH_UNIT); if (ch_unit_ok(u) && u[19] < u[18]) u[19] = u[18]; } }
+  }
+  for (int i = 0; i < 62; i++) {
+    uint8_t *u = w + ((CH_BLUE - 0x02000000u) + i * CH_UNIT); if (!ch_unit_ok(u)) continue;
+    if (cheat_mask & 2) {                                /* INFINITE DURABILITY: keep every used weapon/item at its max uses */
+      for (int k = 0; k < 5; k++) { int id = u[30 + 2 * k], uses = u[31 + 2 * k]; if (!id || !uses) continue;
+        uint32_t off = (CH_ITEM - 0x08000000u) + 0x24u * id + 0x14; if (off >= g->memory.romSize) continue;
+        int mx = rom[off]; if (mx && uses < mx) u[31 + 2 * k] = (uint8_t)mx; }
+    }
+    if (cheat_mask & 4) u[12] &= (uint8_t)~0x42;         /* UNLIMITED ACTIONS: clear "waited" and "has moved" so the unit can be selected again */
+  }
+  if (cheat_mask & 8)                                    /* ENEMIES AT 1 HP */
+    for (int i = 0; i < 50; i++) { uint8_t *u = w + ((CH_RED - 0x02000000u) + i * CH_UNIT); if (ch_unit_ok(u) && u[19] > 1) u[19] = 1; }
+  if (cheat_mask & 16) {                                 /* INFINITE GOLD */
+    uint8_t *gp = w + (CH_PLAY - 0x02000000u + 8); uint32_t v = gp[0] | gp[1] << 8 | gp[2] << 16 | (uint32_t)gp[3] << 24;
+    if (v != 999999u) { gp[0] = 999999u & 255; gp[1] = (999999u >> 8) & 255; gp[2] = (999999u >> 16) & 255; gp[3] = 0; }
+  }
+}
+
+/* Finds the portrait table (struct FaceData, 0x1C bytes each: img, chibi, pal, mouth, card pointers, then small mouth/eye numbers) by its shape:
+ * the longest run of entries that look like that. Returns the ROM address of its first entry, or 0. */
+static int fd_ok(const uint8_t *e, uint32_t rs) {
+  uint32_t p[5]; for (int i = 0; i < 5; i++) p[i] = e[4 * i] | e[4 * i + 1] << 8 | e[4 * i + 2] << 16 | (uint32_t)e[4 * i + 3] << 24;
+  #define RP(v) (((v) >> 24) == 8 && ((v) & 0x1FFFFFF) < rs)
+  if (!(RP(p[0]) || (p[0] == 0 && RP(p[4])))) return 0;
+  if (!(RP(p[1]) || p[1] == 0) || !(RP(p[2]) || p[2] == 0) || !(RP(p[3]) || p[3] == 0) || !(p[4] == 0 || RP(p[4]))) return 0;
+  if (p[0] && !RP(p[2])) return 0;
+  if (e[0x14] < 1 || e[0x14] > 5 || e[0x15] < 3 || e[0x15] > 8 || e[0x16] < 1 || e[0x16] > 5 || e[0x17] < 1 || e[0x17] > 6 || e[0x18] < 1 || e[0x18] > 8) return 0;
+  return 1;
+}
+uint32_t gba_find_portraits(void) {
+  if (!loaded) return 0;
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom; uint32_t rs = g->memory.romSize;
+  uint32_t best = 0, bestn = 0, run = 0, start = 0;
+  for (uint32_t ph = 0; ph < 0x1C; ph += 4) {
+    run = 0; start = 0;
+    for (uint32_t o = ph; o + 0x1C <= rs; o += 0x1C) {
+      if (fd_ok(rom + o, rs)) { if (!run) start = o; run++; if (run > bestn) { bestn = run; best = start; } } else run = 0;
+    }
+  }
+  return bestn >= 40 ? (0x08000000u + best) : 0;
+}
+
+/* The portrait layout tables ("TSA": width-1, height-1 bytes, then 10x9 u16 tile numbers), standard and raised, one after the other, 0xB8 bytes each.
+ * Found by shape. Returns the ROM address of the standard one, or 0. */
+uint32_t gba_find_face_tsa(void) {
+  if (!loaded) return 0;
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom; uint32_t rs = g->memory.romSize;
+  for (uint32_t o = 0; o + 0x170 <= rs; o += 2) {
+    if (rom[o] != 9 || rom[o + 1] != 8 || rom[o + 0xB8] != 9 || rom[o + 0xB9] != 8) continue;
+    int good = 0;
+    for (int b = 0; b < 2; b++) for (int k = 0; k < 90; k++) { const uint8_t *q = rom + o + b * 0xB8 + 2 + 2 * k; if (((q[0] | q[1] << 8) & 0x3FF) < 0x80 && !(q[1] & 0xF0)) good++; }
+    if (good >= 170) return 0x08000000u + o;
+  }
+  return 0;
+}
+
+/* Every place that looks like a 10x9 tile layout table (bytes 9, 8, then u16 tile numbers below 0x80, plenty of distinct ones). The page tries them
+ * on real portraits and keeps the one whose tile edges line up. Writes up to max ROM addresses. */
+int gba_face_tsa_list(uint32_t *out, int max) {
+  if (!loaded) return 0;
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom; uint32_t rs = g->memory.romSize; int n = 0;
+  for (uint32_t o = 0; o + 0xBC <= rs && n < max; o += 2) {
+    if (rom[o] != 9 || rom[o + 1] != 8) continue;
+    for (int st = 2; st <= 4; st += 2) {
+      int good = 0; uint32_t seen[4] = { 0, 0, 0, 0 }, dist = 0;
+      for (int k = 0; k < 90; k++) { const uint8_t *q = rom + o + st + 2 * k; unsigned e = q[0] | q[1] << 8; unsigned t = e & 0x3FF;
+        if (t < 0x80 && !(e & 0xF000)) { good++; if (!(seen[t >> 5] & (1u << (t & 31)))) { seen[t >> 5] |= 1u << (t & 31); dist++; } } }
+      if (good >= 86 && dist >= 30) { out[n++] = 0x08000000u + o; break; }
+    }
+  }
+  return n;
+}
+
+/* The game's letter tables: 256 pointers indexed by character code (the first 31 empty), each to a glyph (u32 next, u8 sjis, u8 width, 2 pad, then
+ * 16 rows of 16 two-bit pixels). Finds them by shape: a run of valid glyph pointers for codes 0x1F-0x7E after 31 empty words. Fills in table addresses. */
+static int glyph_ok(const uint8_t *rom, uint32_t rs, uint32_t p) {
+  if ((p & 3) || p < 0x08000000u || p + 0x48 > 0x08000000u + rs) return 0;
+  const uint8_t *q = rom + (p - 0x08000000u);
+  return q[5] <= 16 && q[4] == 0;
+}
+/* Runs of consecutive glyph pointers (>= minlen) that mostly step by one glyph (0x48 bytes). Returns the count; fills start address and length. */
+static int glyph_runs(uint32_t *st, int *len, int max, int minlen) {
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom; uint32_t rs = g->memory.romSize; int n = 0;
+  for (uint32_t o = 0; o + 4 <= rs && n < max;) {
+    uint32_t w = *(const uint32_t *)(rom + o);
+    if (!glyph_ok(rom, rs, w)) { o += 4; continue; }
+    uint32_t e = o; int cnt = 0, step = 0;
+    while (e + 4 <= rs) { uint32_t v = *(const uint32_t *)(rom + e); if (!glyph_ok(rom, rs, v)) break; if (cnt && v - *(const uint32_t *)(rom + e - 4) == 0x48) step++; cnt++; e += 4; }
+    if (cnt >= minlen && step * 10 >= (cnt - 1) * 7) { st[n] = 0x08000000u + o; len[n] = cnt; n++; }
+    o = e + 4;
+  }
+  return n;
+}
+/* The run starts at code 31 (an empty zero-width glyph) or at 0x20 (the space); the table is 256 words from code 0. */
+int gba_font_tables(uint32_t *out, int max) {
+  if (!loaded) return 0;
+  uint32_t st[16]; int len[16]; int n = glyph_runs(st, len, 16, 60), m = 0;
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom;
+  for (int i = 0; i < n && m < max; i++) {
+    uint32_t p = *(const uint32_t *)(rom + (st[i] - 0x08000000u)); const uint8_t *q = rom + (p - 0x08000000u);
+    int idx = q[5] == 0 ? 31 : 32;
+    if (st[i] - 0x08000000u < (uint32_t)idx * 4) continue;
+    out[m++] = st[i] - (uint32_t)idx * 4;
+  }
+  return m;
+}
+/* For the debug screen when nothing is found: the biggest runs of glyph-like pointers, loosely. */
+int gba_font_probe(char *out, int cap) {
+  if (!loaded) return snprintf(out, cap, "core not loaded");
+  uint32_t st[16]; int len[16]; int n = glyph_runs(st, len, 16, 20), o = 0;
+  o += snprintf(out + o, cap - o, "%d runs of 20+:", n);
+  for (int i = 0; i < n && o < cap - 30; i++) o += snprintf(out + o, cap - o, " %x(%d)", (unsigned)st[i], len[i]);
+  return o;
+}
+/* One table as hex: for each non-empty code, 1 byte code, 1 byte width, 64 bytes of rows. */
+int gba_font_dump(uint32_t table, char *out, int cap) {
+  if (!loaded || table < 0x08000000u) return 0;
+  struct GBA *g = core->board; const uint8_t *rom = (const uint8_t *)g->memory.rom; uint32_t rs = g->memory.romSize; int o = 0;
+  uint32_t t = table - 0x08000000u; if (t + 1024 > rs) return 0;
+  const uint32_t *w = (const uint32_t *)(rom + t);
+  for (int i = 0; i < 256; i++) {
+    if (!glyph_ok(rom, rs, w[i])) continue;
+    if (o + 132 + 1 > cap) break;
+    const uint8_t *q = rom + (w[i] - 0x08000000u); static const char H[] = "0123456789abcdef";
+    out[o++] = H[i >> 4]; out[o++] = H[i & 15]; out[o++] = H[q[5] >> 4]; out[o++] = H[q[5] & 15];
+    for (int k = 0; k < 64; k++) { out[o++] = H[q[8 + k] >> 4]; out[o++] = H[q[8 + k] & 15]; }
+  }
+  out[o] = 0; return o;
+}
 size_t gba_state_size(void) { return loaded ? retro_serialize_size() : 0; }
 int gba_state_save(void *buf, size_t n) { return loaded && retro_serialize(buf, n); }
 int gba_state_load(const void *buf, size_t n) { sma_track_reset(); return loaded && retro_unserialize(buf, n); }
